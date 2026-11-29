@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 from rest_framework import generics, serializers, viewsets
 from rest_framework.response import Response
@@ -119,3 +121,14 @@ def test_fast_output_from_a_subclass_hook():
     assert not t.is_alive(), "fast_output() deadlocked"
     assert result[0] is fast_output(Mine)
     assert result[0].related is fast_output(Other)
+
+
+def test_view_mixin_has_no_docstring():
+    """Undocumented views must not inherit a mixin docstring (breaks OpenAPI descriptions)."""
+
+    class UndocumentedViewSet(FastOutputViewMixin, viewsets.ModelViewSet):
+        pass
+
+    assert FastOutputViewMixin.__doc__ is None
+    assert UndocumentedViewSet.__doc__ is None
+    assert inspect.getdoc(UndocumentedViewSet) == inspect.getdoc(viewsets.ModelViewSet)
