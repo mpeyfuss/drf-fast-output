@@ -76,7 +76,8 @@ automatically, even plain DRF ones. Only output changes. Validation,
 ### Single objects
 
 Single-object calls use DRF by default. Nested plain DRF serializer fields are
-adapted on the copied field instances so their lists can still use compiled
+adapted lazily on first render (leaving `get_fields()` untouched for schema
+inspectors) on the copied field instances so their lists can still use compiled
 rows. Already-loaded nested lists with fewer than 10 rows use DRF too; larger
 ones compile. This size check only inspects lists, tuples, and populated queryset
 caches: it never counts a query or reads ahead in a generator. Unknown-length

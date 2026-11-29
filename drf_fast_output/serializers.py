@@ -69,31 +69,18 @@ def _verify(fast: Any, compute_drf: Callable[[], Any], label: str) -> None:
 # --------------------------------------------------------------------------
 
 
+# Mix into a ``Serializer``/``ModelSerializer`` *before* the DRF base::
+#
+#     class BookSerializer(FastOutputMixin, serializers.ModelSerializer):
+#         ...
+#
+# Only output (``.data`` / ``to_representation``) changes; validation and
+# saving are stock DRF. Opt a serializer out with ``Meta.fast_output = False``.
+# Intentionally undocumented (no docstring, like DRF's ``Serializer``): schema
+# tools such as drf-spectacular walk the MRO for a description when a subclass
+# has no docstring of its own.
 class FastOutputMixin:
-    """
-    Mix into a ``Serializer``/``ModelSerializer`` *before* the DRF base::
-
-        class BookSerializer(FastOutputMixin, serializers.ModelSerializer):
-            ...
-
-    Only output (``.data`` / ``to_representation``) changes; validation and
-    saving are stock DRF. Opt a serializer out with ``Meta.fast_output = False``.
-    """
-
     fast_output_single = False
-
-    def get_fields(self) -> dict:
-        fields = super().get_fields()  # type: ignore[misc]
-        # Adapt only this instance's copied fields. Keep nested collections fast
-        # even when their parent takes the single-object DRF path. Nested single
-        # serializers propagate this lazily when their own fields are built.
-        if compiler.opted_in(self):
-            for field in fields.values():
-                if type(field) is s.ListSerializer:
-                    field.__class__ = FastListSerializer
-                elif isinstance(field, s.Serializer) and not isinstance(field, FastOutputMixin):
-                    field.__class__ = fast_output(type(field))
-        return fields
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -104,6 +91,27 @@ class FastOutputMixin:
                 f"serializer base class, e.g. "
                 f"`class {cls.__name__}(FastOutputMixin, serializers.ModelSerializer)`."
             )
+
+    def _adapt_nested_fields(self) -> None:
+        if "_fast_output_adapted" in self.__dict__:
+            return
+        self.__dict__["_fast_output_adapted"] = True
+        if not (isinstance(self, s.Serializer) and compiler.opted_in(self)):
+            return
+        # Adapt only this instance's copied fields lazily on first render (not
+        # in get_fields(), so schema inspectors like drf-spectacular see the
+        # original field classes). Keeps nested collections fast even when
+        # their parent takes the single-object DRF path; nested single
+        # serializers propagate lazily on their own first render.
+        for field in self._readable_fields:
+            if type(field) is s.ListSerializer:
+                field.__class__ = FastListSerializer
+            elif (
+                isinstance(field, s.Serializer)
+                and not isinstance(field, FastOutputMixin)
+                and compiler.opted_in(field)
+            ):
+                field.__class__ = fast_output(type(field))
 
     @functools.cached_property
     def _fast_output_row(self) -> compiler.Row | None:
@@ -119,9 +127,11 @@ class FastOutputMixin:
             return super().to_representation(instance)  # type: ignore[misc]
         nested = in_fast_call.get()
         if not (self.fast_output_single or nested or _custom_list_child(self)):
+            self._adapt_nested_fields()
             return super().to_representation(instance)  # type: ignore[misc]
         row = self._fast_output_row
         if row is None:
+            self._adapt_nested_fields()
             return super().to_representation(instance)  # type: ignore[misc]
         dtm = datetime_mode() if row.needs_dtm else DT_OTHER
         if nested:
@@ -162,9 +172,9 @@ def _custom_list_child(serializer: Any) -> bool:
 _EMPTY = object()
 
 
+# ListSerializer that runs the child's compiled row in a single loop.
+# Intentionally undocumented like DRF's ``ListSerializer``.
 class FastListSerializer(s.ListSerializer):
-    """ListSerializer that runs the child's compiled row in a single loop."""
-
     @functools.cached_property
     def _fast_output_ok(self) -> bool:
         # Overrides above this class call super() and still reach it; a patched
